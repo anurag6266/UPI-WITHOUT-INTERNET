@@ -1,8 +1,8 @@
 # UPI Offline Mesh — Demo
 
-A Spring Boot backend that demonstrates **offline UPI payments routed through a Bluetooth-style mesh network**. You're in a basement with zero connectivity. You send your friend ₹500. Your phone encrypts the payment, broadcasts it to nearby phones, and the packet hops device-to-device until *some* phone walks outside, gets 4G, and silently uploads it to this backend. The backend decrypts, deduplicates, and settles.
+A Spring Boot backend that demonstrates **offline UPI payments carried across a Bluetooth-style mesh network**. Picture this: you're in a basement with zero signal, and you need to send a friend ₹500. Your phone encrypts the payment and broadcasts it to nearby phones. That encrypted packet then hops from device to device — like gossip spreading through a crowd — until one of those phones eventually walks outside, picks up a 4G signal, and quietly uploads it to this backend. The backend decrypts it, makes sure it hasn't already been processed, and settles the payment.
 
-This repo is the **server side** of that system, plus a software simulator of the mesh so you can demo the whole flow on a single laptop without any real Bluetooth hardware.
+This repo is the **server side** of that system. It also ships with a software simulator that stands in for the Bluetooth mesh, so you can watch the entire flow play out on a single laptop — no real phones or Bluetooth hardware required.
 
 ---
 
@@ -23,13 +23,13 @@ This repo is the **server side** of that system, plus a software simulator of th
 
 ## What this demo proves
 
-The system shows three things working end to end:
+Three things need to hold true for this whole idea to work, and the demo lets you watch each one happen live:
 
-1. **A payment can travel from sender to backend through untrusted intermediaries** without any of them being able to read or tamper with it. (Hybrid RSA + AES-GCM encryption.)
-2. **Even if the same payment reaches the backend simultaneously through multiple bridge nodes, it settles exactly once.** (Idempotency via atomic compare-and-set on the ciphertext hash.)
-3. **A tampered or replayed packet is rejected** before it touches the ledger.
+1. **A payment can pass through strangers' phones on its way to the backend without any of those strangers being able to read it or tamper with it.** This is handled by hybrid RSA + AES-GCM encryption — the same family of techniques TLS uses to secure your web traffic.
+2. **Even if the exact same payment arrives at the backend more than once — say, three different phones all uploaded it — it only ever settles once.** This is handled by an atomic compare-and-set check on a hash of the encrypted packet.
+3. **A packet that's been tampered with, or replayed from an earlier session, gets rejected before it ever touches the ledger.**
 
-You'll see all three in the dashboard.
+The dashboard walks you through all three, step by step.
 
 ---
 
@@ -37,8 +37,8 @@ You'll see all three in the dashboard.
 
 ### Prerequisites
 
-- **JDK 17 or newer** installed and on PATH (or `JAVA_HOME` set). Check with `java -version`.
-- That's it. No database, no Redis, no Maven (the wrapper handles it). Just Java.
+- **JDK 17 or newer**, installed and available on your PATH (or with `JAVA_HOME` pointing to it). Confirm with `java -version`.
+- That's genuinely all you need — no database to install, no Redis, no Maven. The included Maven wrapper takes care of the build tooling for you.
 
 ### Run on Windows
 
@@ -48,7 +48,7 @@ Open a terminal in the project folder and run:
 mvnw.cmd spring-boot:run
 ```
 
-The first run downloads Maven (~10 MB) and all dependencies (~80 MB) — give it a couple of minutes. Subsequent runs start in a few seconds.
+The very first run will download Maven itself (~10 MB) plus all the project's dependencies (~80 MB), so give it a couple of minutes. Every run after that starts up in just a few seconds.
 
 ### Run on Mac/Linux
 
@@ -58,15 +58,15 @@ The first run downloads Maven (~10 MB) and all dependencies (~80 MB) — give it
 
 ### Open the dashboard
 
-Once you see `Started UpiMeshApplication in X.XXX seconds`, open:
+Once the console shows `Started UpiMeshApplication in X.XXX seconds`, head to:
 
 **http://localhost:8080**
 
-You'll get a dark dashboard with everything you need to drive the demo.
+That loads a dark-themed dashboard with everything you need to drive the demo yourself.
 
 ### Stop the server
 
-`Ctrl+C` in the terminal.
+Press `Ctrl+C` in the terminal.
 
 ### Run the tests
 
@@ -74,68 +74,69 @@ You'll get a dark dashboard with everything you need to drive the demo.
 mvnw.cmd test
 ```
 
-The interesting one is `IdempotencyConcurrencyTest` — it fires three threads delivering the same packet simultaneously and asserts that exactly one settles.
+The one worth paying attention to is `IdempotencyConcurrencyTest` — it fires three threads at the backend with the exact same packet at the same time, then checks that only one of them actually settles.
 
 ---
 
 ## The demo flow (step by step)
 
-The dashboard has four buttons that walk through the full pipeline. The intended sequence:
+The dashboard gives you four buttons that walk through the pipeline from end to end. Here's the intended order to click them in:
 
 ### Step 1 — Compose a payment
 
-Choose sender, receiver, amount, PIN. Click **"📤 Inject into Mesh"**.
+Pick a sender, a receiver, an amount, and a PIN. Click **"📤 Inject into Mesh"**.
 
-**What actually happens on the backend:**
-- The server pretends to be the sender's phone.
-- It builds a `PaymentInstruction` with a unique nonce and current timestamp.
-- It encrypts that with the server's RSA public key (using hybrid encryption — see below).
-- It wraps the ciphertext in a `MeshPacket` with a TTL of 5.
-- It hands the packet to `phone-alice`, an offline virtual device.
+**What actually happens behind the scenes:**
+- The server stands in for the sender's phone (since we're simulating, not using a real device).
+- It assembles a `PaymentInstruction` containing a unique nonce and the current timestamp.
+- It encrypts that instruction using the server's RSA public key (via the hybrid encryption scheme described below).
+- The ciphertext gets wrapped in a `MeshPacket` with a time-to-live (TTL) of 5 hops.
+- That packet is handed to `phone-alice`, one of the simulator's offline virtual devices.
 
-You'll see `phone-alice` now holds 1 packet.
+You'll now see `phone-alice` holding 1 packet in the dashboard.
 
 ### Step 2 — Run gossip rounds
 
-Click **"🔄 Run Gossip Round"**. Then click it again.
+Click **"🔄 Run Gossip Round"**, then click it a second time.
 
-Each round, every device that holds a packet broadcasts it to every other device within "Bluetooth range" (which, in our simulator, means everyone). TTL decrements per hop.
+On each round, every device currently holding a packet broadcasts it to every other device within "Bluetooth range" — which, in this simulator, simply means all of them. Each hop decrements the packet's TTL by one.
 
-After 1 round: every device holds the packet. After 2 rounds: still every device — TTL is just lower.
+After round 1, every device holds a copy of the packet. After round 2, that's still true — the only thing that's changed is the TTL is now lower.
 
-In the real system this would happen organically as people walk past each other in the basement.
+In a real deployment, this spreading would happen naturally as people carrying their phones walk past one another in the basement.
 
-### Step 3 — Bridge node walks outside
+### Step 3 — A bridge node walks outside
 
 Click **"📡 Bridges Upload to Backend"**.
 
-`phone-bridge` is the only device with `hasInternet=true`. The dashboard simulates that phone walking outside and getting 4G. It POSTs every packet it holds to `/api/bridge/ingest`.
+Among the simulated devices, `phone-bridge` is the only one with `hasInternet=true`. This click simulates that phone stepping outside and picking up a 4G signal — it then POSTs every packet it's holding to `/api/bridge/ingest`.
 
-The backend pipeline runs:
+From there, the backend runs the packet through its pipeline:
 1. Hash the ciphertext (`SHA-256`).
-2. Try to claim the hash in the idempotency cache.
-3. If claimed: decrypt with the server's RSA private key.
-4. Verify freshness (signedAt within 24 hours).
-5. Run the debit/credit in a single DB transaction.
+2. Attempt to claim that hash in the idempotency cache.
+3. If the claim succeeds, decrypt the packet using the server's RSA private key.
+4. Check that the payment is fresh (signed within the last 24 hours).
+5. Run the debit and credit as a single database transaction.
 
-Watch the **Account Balances** table — money has moved. Watch the **Transaction Ledger** — a new row appears.
+Watch the **Account Balances** table — you'll see the money move. Watch the **Transaction Ledger** — a new entry will appear.
 
 ### Step 4 — Demonstrate idempotency (the killer feature)
 
-Reset the mesh. Inject a single packet. Run gossip 2 times. Now **all 5 devices hold the same packet, including multiple bridges in a more complex setup**.
+Reset the mesh, inject a single packet, and run gossip twice. At this point all 5 devices are holding a copy of the same packet — though truly seeing several *bridges* deliver the same packet requires a slightly more elaborate setup.
 
-To really see idempotency in action, modify `MeshSimulatorService.java` to seed multiple bridge devices, or just:
+To watch idempotency kick in with the default configuration:
 
 1. Click "Inject" once.
 2. Click "Gossip" twice.
-3. Click "Flush Bridges" — only `phone-bridge` is a bridge in the default seed, so just one upload happens.
+3. Click "Flush Bridges" — since only `phone-bridge` is configured as a bridge by default, this triggers just a single upload.
 
-To exercise the *concurrent duplicate* case properly, run the test:
+If you'd rather seed multiple bridge devices and see several simultaneous uploads collide, tweak `MeshSimulatorService.java` accordingly. Or, more simply, just run the dedicated test:
+
 ```cmd
 mvnw.cmd test -Dtest=IdempotencyConcurrencyTest#singlePacketDeliveredByThreeBridgesSettlesExactlyOnce
 ```
 
-This test creates one packet, fires 3 threads at `BridgeIngestionService.ingest()` simultaneously, and verifies that exactly one settles, two are dropped as duplicates, and the sender is debited exactly once.
+This test builds a single packet, fires three threads at `BridgeIngestionService.ingest()` at the same moment, and confirms that exactly one settles, two get dropped as duplicates, and the sender's account is debited exactly once — not three times.
 
 ---
 
@@ -188,30 +189,30 @@ This test creates one packet, fires 3 threads at `BridgeIngestionService.ingest(
 
 ### Problem 1: Untrusted intermediates
 
-A random stranger's phone is carrying your transaction. How do you stop them from reading the amount or changing it?
+A total stranger's phone is temporarily carrying your transaction. How do you stop them from reading the amount, or worse, changing it?
 
 **Solution: Hybrid encryption (RSA-OAEP + AES-GCM).**
 
-The sender encrypts the payload with the server's public key. Only the server holds the private key, so intermediates see opaque ciphertext.
+The sender encrypts the payload using the server's public key. Since only the server holds the matching private key, every intermediate phone in the mesh only ever sees opaque, unreadable ciphertext.
 
-But RSA can only encrypt small data (~245 bytes for a 2048-bit key), and our payload is JSON that could exceed that. So we use the standard hybrid pattern:
+There's a wrinkle, though: RSA can only encrypt small amounts of data (roughly 245 bytes for a 2048-bit key), and our payload is JSON that could easily be larger. So we reach for the standard hybrid pattern used everywhere from TLS to PGP:
 
-1. Generate a fresh AES-256 key for *this packet*.
-2. Encrypt the JSON with **AES-256-GCM** (fast + authenticated).
-3. Encrypt just the AES key with **RSA-OAEP**.
-4. Concatenate: `[256 bytes RSA-encrypted AES key][12 bytes IV][AES ciphertext + 16-byte GCM tag]`.
+1. Generate a fresh AES-256 key, unique to this one packet.
+2. Encrypt the JSON payload with **AES-256-GCM** — fast, and it comes with built-in authentication.
+3. Encrypt just that AES key (small enough to fit) with **RSA-OAEP**.
+4. Concatenate the pieces: `[256 bytes RSA-encrypted AES key][12 bytes IV][AES ciphertext + 16-byte GCM tag]`.
 
-**Why GCM specifically?** It's authenticated encryption. If an intermediate flips one bit anywhere in the ciphertext, decryption throws an exception — the GCM tag won't verify. The server cannot be tricked into processing tampered data.
+**Why GCM specifically?** Because it's *authenticated* encryption — it doesn't just hide the data, it proves the data hasn't been altered. If any intermediate phone flips even a single bit anywhere in the ciphertext, decryption throws an exception because the GCM tag fails to verify. There's no way to trick the server into processing data that's been tampered with in transit.
 
-This is the same scheme TLS uses. See `HybridCryptoService.java`.
+This is the same core scheme TLS relies on. See `HybridCryptoService.java` for the implementation.
 
 ### Problem 2: The duplicate-storm
 
-Three bridge nodes hold the same packet. They all walk outside at the same instant. They all POST to `/api/bridge/ingest` within milliseconds of each other. If you naively process all three, the sender is debited ₹1500 instead of ₹500.
+Imagine three bridge nodes are all carrying the same packet, and all three happen to walk outside and get signal at nearly the same moment. Each one independently POSTs to `/api/bridge/ingest` within milliseconds of the others. If the server naively processed all three, the sender would end up debited ₹1500 for a ₹500 payment.
 
 **Solution: Atomic compare-and-set on the ciphertext hash.**
 
-The very first thing the server does on receiving a packet is compute `SHA-256(ciphertext)` and try to "claim" that hash:
+The very first thing the server does with an incoming packet — before any decryption, before touching the database — is compute `SHA-256(ciphertext)` and attempt to "claim" that hash:
 
 ```java
 // IdempotencyService.java
@@ -219,27 +220,27 @@ Instant prev = seen.putIfAbsent(packetHash, now);
 return prev == null;  // true = first claimer, false = duplicate
 ```
 
-`ConcurrentHashMap.putIfAbsent` is atomic. Even if 100 threads call it at the exact same nanosecond, exactly one returns `null` (the first claimer) and the rest return the existing entry. Only the first claimer proceeds to decrypt and settle. The rest are short-circuited as `DUPLICATE_DROPPED`.
+`ConcurrentHashMap.putIfAbsent` is atomic by design. Even if 100 threads hammer it at the exact same nanosecond, exactly one of them gets back `null` — meaning it was first — and every other thread gets back the entry that was already there, meaning it lost the race. Only the winning thread goes on to decrypt and settle the payment; everyone else is short-circuited with a `DUPLICATE_DROPPED` outcome.
 
-**Why hash the ciphertext, not the packetId or the cleartext?**
-- `packetId` can be rewritten by a malicious intermediate. Two copies of the same payment could have different packetIds. Bad key.
-- The cleartext requires decryption first. We want to dedupe *before* spending CPU on RSA.
-- The ciphertext is authenticated by GCM, so any tampering is detectable on decrypt. Two legitimate deliveries of the same payment have byte-identical ciphertexts (AES is deterministic for a given key+IV+plaintext, and the same packet means the same key+IV+plaintext).
+**Why hash the ciphertext, rather than the packetId or the decrypted contents?**
+- The `packetId` could be rewritten by a malicious intermediate along the way, meaning two copies of the same real payment could end up with different IDs. Not a safe key to dedupe on.
+- Deduping on the decrypted contents would mean decrypting first — wasted CPU spent on RSA operations before we even know if the packet is worth processing.
+- The ciphertext, by contrast, is protected by the GCM authentication tag, so any tampering shows up at decrypt time regardless. And two genuine deliveries of the same payment will have byte-identical ciphertext, since AES is deterministic given the same key, IV, and plaintext — meaning the same original packet always hashes the same way.
 
-In production this `ConcurrentHashMap` becomes Redis: `SET key NX EX 86400`. Same semantics, distributed across replicas.
+In a production deployment, this `ConcurrentHashMap` would become Redis, using `SET key NX EX 86400` — same atomic "first writer wins" semantics, just distributed across replicas instead of confined to one JVM.
 
-There's also a defense-in-depth fallback: `transactions.packet_hash` has a unique index. If the cache layer ever fails and two settlements somehow try to write the same hash, the database rejects the second one.
+There's also a defense-in-depth backstop: `transactions.packet_hash` has a unique index in the database. So even if the in-memory cache layer somehow failed and let two settlement attempts through, the database itself would reject the second write.
 
 ### Problem 3: Replay attacks
 
-An attacker who captured a ciphertext weeks ago could replay it whenever convenient.
+Suppose an attacker captured a legitimate ciphertext weeks ago. Nothing stops them from replaying it later, whenever it's convenient for them — unless the system defends against it.
 
-**Solution: Two layers.**
+**Solution: Two layers of protection.**
 
-1. **Inside the encrypted payload**, the sender includes `signedAt` (epoch millis). The server rejects any packet older than 24 hours. The attacker can't change `signedAt` without breaking the GCM tag.
-2. **Inside the encrypted payload**, the sender includes a **nonce** (UUID). Even if Alice legitimately sends Bob ₹100 twice, the nonces differ → ciphertexts differ → hashes differ → both settle. But a *replay* of one specific signed packet is byte-identical, so the idempotency cache catches it.
+1. **A `signedAt` timestamp inside the encrypted payload.** The server rejects anything older than 24 hours. Crucially, an attacker can't quietly bump this timestamp forward without breaking the GCM authentication tag — any edit to the ciphertext is detectable.
+2. **A random nonce (UUID) inside the encrypted payload.** This distinguishes legitimate repeat payments from replays. If Alice genuinely sends Bob ₹100 twice, each instruction gets its own nonce, so the ciphertexts differ, the hashes differ, and both settle correctly. But if someone replays one specific, previously-signed packet, it's byte-for-byte identical to the original — and the idempotency cache catches that immediately.
 
-See `BridgeIngestionService.java` for the freshness check.
+See `BridgeIngestionService.java` for where the freshness check happens.
 
 ---
 
@@ -338,22 +339,22 @@ Response:
 
 ## Tests
 
-Run all tests:
+Run all tests with:
 ```
 mvnw.cmd test
 ```
 
-The three included tests:
+The suite includes three tests worth knowing about:
 
-- **`encryptDecryptRoundTrip`** — sanity-check that hybrid encryption is symmetric.
-- **`tamperedCiphertextIsRejected`** — flip a byte in the ciphertext, verify that `BridgeIngestionService` returns `INVALID` instead of crashing or settling.
-- **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, simultaneous delivery. Asserts exactly one `SETTLED`, two `DUPLICATE_DROPPED`, and that the sender's balance changed by exactly the amount once.
+- **`encryptDecryptRoundTrip`** — a basic sanity check confirming that hybrid encryption is symmetric: what goes in comes back out unchanged.
+- **`tamperedCiphertextIsRejected`** — deliberately flips a byte in the ciphertext and confirms `BridgeIngestionService` responds with `INVALID` rather than crashing or, worse, silently settling a corrupted payment.
+- **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, delivered simultaneously. It asserts that exactly one attempt is `SETTLED`, the other two come back `DUPLICATE_DROPPED`, and the sender's balance changes by exactly the payment amount — once, not three times.
 
 ---
 
 ## What's NOT real (and what would change for production)
 
-This is a teaching demo. To make it production-grade you'd swap these things:
+This is a teaching demo, built to make the core ideas easy to see and reason about — not a production system. Here's what you'd swap out to get there:
 
 | What's in the demo | What it would be in production |
 |---|---|
@@ -369,37 +370,35 @@ This is a teaching demo. To make it production-grade you'd swap these things:
 | No rate limiting | Per-bridge-node rate limit, per-sender velocity check |
 | Logs to console | Structured logs to a SIEM, alerts on `INVALID` spikes |
 
-The cryptography and idempotency code is essentially production-shaped. The infrastructure around it is what changes.
+Worth noting: the cryptography and idempotency logic in this demo are essentially production-shaped already. It's the surrounding infrastructure that would need to change.
 
 ---
 
 ## Honest limitations of the concept
 
-I want this README to be useful to you when someone reviews the project, so let's be straight about what this design **does not** solve. These are not implementation bugs — they're inherent to "no internet, anywhere in the chain":
+It's worth being upfront about what this design **doesn't** solve, especially if someone's reviewing the project. These aren't bugs in the implementation — they're limitations baked into the very idea of "no internet, anywhere along the chain":
 
-1. **The receiver has no way to verify the sender has the funds.** When sender hands receiver a phone showing "₹500 sent," it's an IOU, not a settled payment. If the sender's account is empty when the packet finally reaches the backend, the settlement will be `REJECTED` and the receiver is out ₹500 with no recourse. *This is why real offline UPI (UPI Lite) uses a pre-funded hardware-backed wallet* — to give cryptographic proof of available funds offline.
-2. **A malicious sender can double-spend offline.** With ₹500 in their account, they could send a packet to Bob in basement A, walk to basement B, and send another ₹500 to Carol. Whichever packet hits the backend first wins; the other gets `REJECTED`. Same root cause as #1.
-3. **Bluetooth in real life is hard.** Background BLE on Android is heavily throttled since Android 8. iOS peripheral mode is locked down. Two strangers' phones reliably forming a GATT connection while the apps aren't actively open is genuinely difficult and a lot of energy. This demo skips that problem entirely by simulating the mesh.
-4. **Privacy / liability.** A stranger carries your encrypted transaction packet on their phone. They can't read it, but its existence is metadata. In a real deployment you'd want to think about regulatory disclosures and what happens if a device is seized.
-
-For a college / portfolio project: name the concept honestly as **"mesh-routed deferred settlement"** rather than "real-time offline UPI," and you'll have a much stronger pitch. The cryptography and idempotency work here is real engineering and worth showing off.
+1. **The receiver has no way to confirm the sender actually has the funds.** When the sender's phone shows "₹500 sent," that's really just an IOU, not a settled payment. If it turns out the sender's account is empty by the time the packet finally reaches the backend, the settlement gets `REJECTED` — and the receiver is left ₹500 short with no real recourse. *This is precisely why real-world offline UPI (UPI Lite) relies on a pre-funded, hardware-backed wallet* — it can cryptographically prove funds are available even while fully offline.
+2. **A malicious sender could double-spend while offline.** With ₹500 in their account, nothing stops them from sending a packet to Bob in one basement, then walking to a different basement and sending another ₹500 to Carol. Whichever packet reaches the backend first wins; the other one gets `REJECTED`. Same underlying cause as limitation #1.
+3. **Bluetooth is genuinely hard to rely on in the real world.** Background BLE on Android has been heavily throttled since Android 8, and iOS locks down peripheral mode significantly. Getting two strangers' phones to reliably form a GATT connection while neither app is actively open in the foreground is a real engineering challenge, and it's not cheap on battery either. This demo sidesteps the problem entirely by simulating the mesh in software.
+4. **Privacy and liability considerations.** A stranger's phone ends up carrying your encrypted transaction, even though they can't read its contents. That said, the mere existence of the packet on their device is metadata. Any real deployment would need to think carefully about regulatory disclosure requirements and what happens if a device carrying that data is ever seized.
 
 ---
 
 ## Troubleshooting
 
-**`java: command not found`** — Install JDK 17+. On Windows, `winget install EclipseAdoptium.Temurin.17.JDK` or download from adoptium.net.
+**`java: command not found`** — Install JDK 17 or newer. On Windows, `winget install EclipseAdoptium.Temurin.17.JDK` works well, or grab an installer directly from adoptium.net.
 
-**Port 8080 already in use** — Change `server.port` in `application.properties`.
+**Port 8080 already in use** — Change the `server.port` value in `application.properties`.
 
-**First `mvnw.cmd` run hangs for a long time** — It's downloading Maven (~10 MB) then dependencies (~80 MB). Give it 2–3 minutes on a normal connection. After that, startup is ~5 seconds.
+**First `mvnw.cmd` run hangs for a while** — It's downloading Maven itself (~10 MB) followed by all the dependencies (~80 MB). On a normal connection, expect 2–3 minutes. Every run after that takes about 5 seconds.
 
-**`mvnw.cmd : The term 'mvnw.cmd' is not recognized`** — On PowerShell you need to prefix with `.\`: `.\mvnw.cmd spring-boot:run`.
+**`mvnw.cmd : The term 'mvnw.cmd' is not recognized`** — On PowerShell, you need to prefix it with `.\`: run `.\mvnw.cmd spring-boot:run` instead.
 
-**Tests fail intermittently** — The concurrency test is timing-sensitive. If it ever flakes, run it 3x; if it consistently fails on your hardware, file the actual failure output.
+**Tests fail intermittently** — The concurrency test is inherently timing-sensitive. If it flakes occasionally, try running it 2–3 times. If it fails consistently on your hardware, please share the actual failure output so it can be investigated.
 
 ---
 
 ## License
 
-Demo code, no license. Use it however you want for learning.
+Demo code, no license. Use it however you'd like for learning.
